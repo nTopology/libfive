@@ -111,6 +111,10 @@ namespace detail {
         parent(parent), childNo(childNo), callerCtx(callerCtx) {}
 
       void operator()() const {
+        // On TBB 2019 the child's task_group may not be linked to the
+        // caller's context (see CallerCtx), so stop here explicitly.  The
+        // child's result is discarded, so skipping it is safe.
+        if (callerCtx.cancelled()) return;
         multithreadRecursiveImpl(
           root, locals, pre, post, parent, childNo, callerCtx);
       }

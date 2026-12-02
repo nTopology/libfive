@@ -194,3 +194,53 @@ TEST_CASE("multithreadRecursive (Out): tbb cancellation skips post on ancestors"
         }
     }
 }
+
+TEST_CASE("multithreadRecursive: cancellation stops pre on unstarted nodes") {
+    // Cancelling in the root's pre() happens before any child is scheduled,
+    // so no other node may have pre() called, on TBB 2019 or oneTBB.
+    Counters c;
+    tbb::enumerable_thread_specific<int> locals;
+    tbb::task_group outer;
+    outer.run([&] {
+        multithreadRecursive<Handle, void, int>(
+                Handle{1}, locals,
+                [&](Handle h, bool& recurse, int&) {
+                    c.pre[h.id]++;
+                    recurse = true;
+                    if (h.id == 1) outer.cancel();
+                },
+                [&](Handle h, int&) { c.post[h.id]++; });
+    });
+    outer.wait();
+
+    REQUIRE(c.pre[1] == 1);
+    REQUIRE(c.post[1] == 0);
+    for (int n = 2; n < kNodes; ++n) {
+        CAPTURE(n);
+        REQUIRE(c.pre[n] == 0);
+    }
+}
+
+TEST_CASE("multithreadRecursive (Out): cancellation stops pre on unstarted nodes") {
+    std::array<std::atomic<int>, kNodes> pre{};
+    tbb::enumerable_thread_specific<int> locals;
+    tbb::task_group outer;
+    outer.run([&] {
+        multithreadRecursive<Handle, int, int>(
+                Handle{1}, locals,
+                [&](Handle h, int*, unsigned, bool& recurse, int&) {
+                    pre[h.id]++;
+                    recurse = true;
+                    if (h.id == 1) outer.cancel();
+                    return h.id;
+                },
+                [&](Handle, int&, int&) {});
+    });
+    outer.wait();
+
+    REQUIRE(pre[1] == 1);
+    for (int n = 2; n < kNodes; ++n) {
+        CAPTURE(n);
+        REQUIRE(pre[n] == 0);
+    }
+}
