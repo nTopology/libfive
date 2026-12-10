@@ -9,10 +9,38 @@ You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 #pragma once
 
-#include <tbb/task.h>
+#include <type_traits>
+
 #include <tbb/enumerable_thread_specific.h>
+#include <tbb/task_group.h>
 
 namespace libfive {
+
+namespace detail {
+
+  // TBB 2019 shim; delete with the oneTBB switch (nTopology/turbo#19518).
+  // Captures the caller's context once at entry, so cancelling an outer
+  // group is not seen if the entry runs under run_and_wait (same as before).
+#if TBB_INTERFACE_VERSION < 12000
+  struct CallerCtx {
+    tbb::task_group_context* ctx = tbb::task::self().group();
+    bool cancelled() const { return ctx->is_group_execution_cancelled(); }
+  };
+#else
+  // oneTBB: rely on tg.wait(); nothing extra to check.
+  struct CallerCtx {
+    bool cancelled() const { return false; }
+  };
+#endif
+
+  template <class Divisible, class Out, class Local,
+    class PreCallable, class PostCallable>
+    Out multithreadRecursiveImpl(
+      Divisible root, tbb::enumerable_thread_specific<Local>& locals,
+      const PreCallable& pre, const PostCallable& post,
+      Out* parent, unsigned childNo, const CallerCtx& callerCtx);
+
+}   // namespace detail
 
 
   // Calls Callable on Divisible, recursing over its children.  
@@ -53,25 +81,41 @@ namespace libfive {
       Divisible root, tbb::enumerable_thread_specific<Local>& locals,
       const PreCallable& pre, const PostCallable& post,
       Out* parent = nullptr, unsigned childNo = -1) {
+    return detail::multithreadRecursiveImpl(
+      root, locals, pre, post, parent, childNo, detail::CallerCtx());
+  }
 
-    struct Task : tbb::task {
+namespace detail {
+
+  template <class Divisible, class Out, class Local,
+    class PreCallable, class PostCallable>
+    Out multithreadRecursiveImpl(
+      Divisible root, tbb::enumerable_thread_specific<Local>& locals,
+      const PreCallable& pre, const PostCallable& post,
+      Out* parent, unsigned childNo, const CallerCtx& callerCtx) {
+
+    struct Task {
       Divisible root;
       tbb::enumerable_thread_specific<Local>& locals;
       const PreCallable& pre;
       const PostCallable& post;
       Out* parent;
       unsigned childNo;
+      CallerCtx callerCtx;
 
       Task(Divisible root, tbb::enumerable_thread_specific<Local>& locals,
         const PreCallable& pre, const PostCallable& post,
-        Out* parent = nullptr, unsigned childNo = -1)
+        Out* parent, unsigned childNo, const CallerCtx& callerCtx)
         : root(root), locals(locals), pre(pre), post(post),
-        parent(parent), childNo(childNo) {}
+        parent(parent), childNo(childNo), callerCtx(callerCtx) {}
 
-      Task* execute() override {
-        multithreadRecursive(
-          root, locals, pre, post, parent, childNo);
-        return nullptr;
+      void operator()() const {
+        // On TBB 2019 the child's task_group may not be linked to the
+        // caller's context (see CallerCtx), so stop here explicitly.  The
+        // child's result is discarded, so skipping it is safe.
+        if (callerCtx.cancelled()) return;
+        multithreadRecursiveImpl(
+          root, locals, pre, post, parent, childNo, callerCtx);
       }
     };
 
@@ -85,37 +129,27 @@ namespace libfive {
       }
     };
 
-    static const auto sEmptyTaskDeleter = [](tbb::empty_task* ptr) {
-      /*
-       * Note copied over from the documentation of tbb::task::destroy:
-       *
-       * > Usually, calling this method is unnecessary, because a task is implicitly deleted after its execute()
-       * > method runs.  However, sometimes a task needs to be explicitly deallocated, such as when a root task
-       * > is used as the parent in spawn_and_wait_for_all.
-       */
-      tbb::task::destroy(*ptr);
-    };
-    static const auto sMakeEmptyRootTask = []() {
-      return std::unique_ptr<tbb::empty_task, decltype(sEmptyTaskDeleter)>(new (tbb::task::allocate_root()) tbb::empty_task,
-        sEmptyTaskDeleter);
-    };
-
     if constexpr (std::is_same_v<Out, void>) {
       pre(root, toRecurse, locals.local());
       if (toRecurse) {
-        auto waiter = sMakeEmptyRootTask();
         auto children = getChildren();
-        waiter->set_ref_count(children.size() + 1);
-        tbb::task_list list;
-        for (auto& child : children) {
-          // We don't need to set parent and childNo, since when Out is
-          // void they are not used.
-          auto task = new(waiter->allocate_child())
-            Task(child, locals, pre, post);
-          list.push_back(*task);
+        tbb::task_group tg;
+        // Run child 0 inline and leave 1..n-1 in the pool in that order, as
+        // the old task_list + spawn_and_wait_for_all did: walk order decides
+        // where some dual-contouring vertices land, so it keeps output stable.
+        // We don't need to set parent and childNo, since when Out is void
+        // they are not used.
+        auto status = tbb::complete;
+        if (children.size() > 0) {
+          for (auto k = children.size(); k-- > 1;) {
+            tg.run(Task(children[k], locals, pre, post, nullptr, -1, callerCtx));
+          }
+          status = tg.run_and_wait(
+            Task(children[0], locals, pre, post, nullptr, -1, callerCtx));
         }
-        waiter->spawn_and_wait_for_all(list);
-        if (!tbb::task::self().is_cancelled()) {
+        // Skip post() if this group was cancelled, or (TBB 2019 only, see
+        // CallerCtx) if the caller's context was.
+        if (status != tbb::canceled && !callerCtx.cancelled()) {
           post(std::move(root), locals.local());
         }
       }
@@ -123,24 +157,26 @@ namespace libfive {
     else {
       auto out = pre(root, parent, childNo, toRecurse, locals.local());
       if (toRecurse) {
-        auto waiter = sMakeEmptyRootTask();
         auto children = getChildren();
-        waiter->set_ref_count(children.size() + 1);
-        tbb::task_list list;
-        auto i = 0;
-        for (auto& child : children) {
-          auto task = new(waiter->allocate_child())
-            Task(child, locals, pre, post, &out, i++);
-          list.push_back(*task);
+        tbb::task_group tg;
+        // Same order as in the void branch above.
+        auto status = tbb::complete;
+        if (children.size() > 0) {
+          for (auto k = children.size(); k-- > 1;) {
+            tg.run(Task(children[k], locals, pre, post, &out,
+                        static_cast<unsigned>(k), callerCtx));
+          }
+          status = tg.run_and_wait(
+            Task(children[0], locals, pre, post, &out, 0u, callerCtx));
         }
-        assert(i == children.size());
-        waiter->spawn_and_wait_for_all(list);
-        if (!tbb::task::self().is_cancelled()) {
+        if (status != tbb::canceled && !callerCtx.cancelled()) {
           post(std::move(root), out, locals.local());
         }
       }
       return out;
     }
   }
+
+}   // namespace detail
 
 }   // namespace libfive
