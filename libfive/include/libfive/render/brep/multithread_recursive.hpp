@@ -9,7 +9,6 @@ You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 #pragma once
 
-#include <cassert>
 #include <type_traits>
 
 #include <tbb/enumerable_thread_specific.h>
@@ -135,14 +134,22 @@ namespace detail {
       if (toRecurse) {
         auto children = getChildren();
         tbb::task_group tg;
-        for (auto& child : children) {
-          // We don't need to set parent and childNo, since when Out is
-          // void they are not used.
-          tg.run(Task(child, locals, pre, post, nullptr, -1, callerCtx));
+        // Run child 0 inline and leave 1..n-1 in the pool in that order, as
+        // the old task_list + spawn_and_wait_for_all did: walk order decides
+        // where some dual-contouring vertices land, so it keeps output stable.
+        // We don't need to set parent and childNo, since when Out is void
+        // they are not used.
+        auto status = tbb::complete;
+        if (children.size() > 0) {
+          for (auto k = children.size(); k-- > 1;) {
+            tg.run(Task(children[k], locals, pre, post, nullptr, -1, callerCtx));
+          }
+          status = tg.run_and_wait(
+            Task(children[0], locals, pre, post, nullptr, -1, callerCtx));
         }
         // Skip post() if this group was cancelled, or (TBB 2019 only, see
         // CallerCtx) if the caller's context was.
-        if (tg.wait() != tbb::canceled && !callerCtx.cancelled()) {
+        if (status != tbb::canceled && !callerCtx.cancelled()) {
           post(std::move(root), locals.local());
         }
       }
@@ -152,12 +159,17 @@ namespace detail {
       if (toRecurse) {
         auto children = getChildren();
         tbb::task_group tg;
-        auto i = 0;
-        for (auto& child : children) {
-          tg.run(Task(child, locals, pre, post, &out, i++, callerCtx));
+        // Same order as in the void branch above.
+        auto status = tbb::complete;
+        if (children.size() > 0) {
+          for (auto k = children.size(); k-- > 1;) {
+            tg.run(Task(children[k], locals, pre, post, &out,
+                        static_cast<unsigned>(k), callerCtx));
+          }
+          status = tg.run_and_wait(
+            Task(children[0], locals, pre, post, &out, 0u, callerCtx));
         }
-        assert(i == children.size());
-        if (tg.wait() != tbb::canceled && !callerCtx.cancelled()) {
+        if (status != tbb::canceled && !callerCtx.cancelled()) {
           post(std::move(root), out, locals.local());
         }
       }

@@ -10,6 +10,7 @@ You can obtain one at http://mozilla.org/MPL/2.0/.
 #include <vector>
 
 #include <tbb/enumerable_thread_specific.h>
+#include <tbb/task_arena.h>
 #include <tbb/task_group.h>
 
 #include "catch.hpp"
@@ -133,6 +134,40 @@ TEST_CASE("multithreadRecursive (Out): parent, childNo and root result") {
         REQUIRE(childNoOf[n] == unsigned(n % 2));
     }
     for (int n = 1; n < kNodes; ++n) REQUIRE(posted[n] == 1);
+}
+
+TEST_CASE("multithreadRecursive: one thread walks children in order") {
+    // Walk order decides where some dual-contouring vertices land, so slice
+    // output depends on it: keep the order of the TBB 2019 task_list code.
+    const std::vector<int> expected = {1, 2, 4, 8, 9, 5, 10, 11,
+                                       3, 6, 12, 13, 7, 14, 15};
+    tbb::task_arena arena(1);
+    tbb::enumerable_thread_specific<int> locals;
+
+    std::vector<int> order;
+    arena.execute([&] {
+        multithreadRecursive<Handle, void, int>(
+                Handle{1}, locals,
+                [&](Handle h, bool& recurse, int&) {
+                    order.push_back(h.id);
+                    recurse = true;
+                },
+                [](Handle, int&) {});
+    });
+    REQUIRE(order == expected);
+
+    order.clear();
+    arena.execute([&] {
+        multithreadRecursive<Handle, int, int>(
+                Handle{1}, locals,
+                [&](Handle h, int*, unsigned, bool& recurse, int&) {
+                    order.push_back(h.id);
+                    recurse = true;
+                    return h.id;
+                },
+                [](Handle, int&, int&) {});
+    });
+    REQUIRE(order == expected);
 }
 
 TEST_CASE("multithreadRecursive: tbb cancellation skips post on ancestors") {
