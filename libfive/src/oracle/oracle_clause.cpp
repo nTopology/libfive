@@ -8,6 +8,13 @@
 
 namespace libfive {
 
+// Out of line so there is one registry per process, not one per module that registers clauses.
+std::map<std::string, OracleClause::SerDe>& OracleClause::installed()
+{
+    static std::map<std::string, SerDe> m;
+    return m;
+}
+
 std::unique_ptr<const OracleClause> OracleClause::deserialize(
         const std::string& name, Deserializer& in)
 {

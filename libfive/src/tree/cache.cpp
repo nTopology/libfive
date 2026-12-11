@@ -15,6 +15,18 @@ You can obtain one at http://mozilla.org/MPL/2.0/.
 
 namespace libfive {
 
+std::recursive_mutex* Cache::mut()
+{
+    static auto m = new std::recursive_mutex;
+    return m;
+}
+
+Cache* Cache::singleton()
+{
+    static Cache* c = new Cache();
+    return c;
+}
+
 int Cache::shutdown()
 {
     auto mutPtr = mut();

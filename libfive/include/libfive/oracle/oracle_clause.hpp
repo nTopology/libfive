@@ -128,11 +128,7 @@ protected:
      *  order dependencies.
      *  https://isocpp.org/wiki/faq/ctors#construct-on-first-use-v2
      */
-    static std::map<std::string, SerDe>& installed()
-    {
-        static std::map<std::string, SerDe> m;
-        return m;
-    }
+    static std::map<std::string, SerDe>& installed();
 };
 
 }   // namespace libfive

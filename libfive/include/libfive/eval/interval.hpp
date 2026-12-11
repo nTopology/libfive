@@ -390,11 +390,11 @@ public:
     /// clearRoundingGroup to restore the saved rounding mode and return to
     /// normal operation.  Used on a thread-by-thread basis.
     static void setRoundingGroup() {
-        savedRounding.emplace();
+        roundingState().emplace();
     }
 
     static void clearRoundingGroup() {
-        savedRounding.reset();
+        roundingState().reset();
     }
 
 protected:
@@ -403,15 +403,22 @@ protected:
 #else
     using BaseRound = boost::numeric::interval_lib::rounded_transc_std<float>;
 #endif
-    static thread_local std::optional<
-        boost::numeric::interval_lib::save_state<BaseRound>> savedRounding;
+    using SavedRounding = std::optional<
+        boost::numeric::interval_lib::save_state<BaseRound>>;
+#ifdef FIVE_DLL
+    // thread_local data can't be imported from a DLL, so it is reached through a function.
+    static SavedRounding& roundingState();
+#else
+    static thread_local SavedRounding savedRounding;
+    static SavedRounding& roundingState() { return savedRounding; }
+#endif
 
     template<class Rounding>
     struct save_if_unprotected : Rounding
     {
         typename Rounding::rounding_mode mode;
         save_if_unprotected() {
-            was_already_saved = Interval::savedRounding.has_value();
+            was_already_saved = Interval::roundingState().has_value();
             if (!was_already_saved) {
                 this->get_rounding_mode(mode);
                 this->init();
