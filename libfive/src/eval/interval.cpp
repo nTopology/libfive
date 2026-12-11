@@ -9,6 +9,12 @@ You can obtain one at http://mozilla.org/MPL/2.0/.
 #include "libfive/eval/interval.hpp"
 
 namespace libfive {
-    thread_local std::optional<boost::numeric::interval_lib::save_state<
-        Interval::BaseRound>> Interval::savedRounding = std::nullopt;
+#ifdef FIVE_DLL
+    Interval::SavedRounding& Interval::roundingState() {
+        static thread_local SavedRounding savedRounding;
+        return savedRounding;
+    }
+#else
+    thread_local Interval::SavedRounding Interval::savedRounding = std::nullopt;
+#endif
 }

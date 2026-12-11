@@ -85,15 +85,9 @@ public:
     Node fromAffine(const std::map<Node, std::pair<float, int>>& ns);
 
 protected:
-    static std::recursive_mutex* mut() {
-      static auto m = new std::recursive_mutex;
-      return m;
-    }
-
-    static Cache* singleton() {
-        static Cache* c = new Cache();
-        return c;
-    }
+    // Out of line so a shared libfive has one cache per process, not one per module.
+    static std::recursive_mutex* mut();
+    static Cache* singleton();
 
     /*
      *  Cache constructor is private so outsiders must use instance()

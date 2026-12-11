@@ -204,6 +204,7 @@ else()
     add_library(five SHARED ${five_sources})
     target_compile_definitions(five PUBLIC
         FIVE_DLL)
+    set_target_properties(five PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 
 target_compile_features(five PUBLIC cxx_std_17)
