@@ -8,6 +8,8 @@ You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 #pragma once
 
+#include <cstdint>
+
 #include "libfive/tree/opcode.hpp"
 
 namespace libfive {
