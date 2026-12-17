@@ -21,7 +21,8 @@ namespace detail {
   // TBB 2019 shim; delete with the oneTBB switch (nTopology/turbo#19518).
   // Captures the caller's context once at entry, so cancelling an outer
   // group is not seen if the entry runs under run_and_wait (same as before).
-#if TBB_INTERFACE_VERSION < 12000
+// TBB 2019's task_group.h defines TBB_INTERFACE_VERSION; oneTBB's may not.
+#if defined(TBB_INTERFACE_VERSION) && TBB_INTERFACE_VERSION < 12000
   struct CallerCtx {
     tbb::task_group_context* ctx = tbb::task::self().group();
     bool cancelled() const { return ctx->is_group_execution_cancelled(); }
